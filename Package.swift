@@ -26,6 +26,11 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreAudio")
             ]
+        ),
+        .testTarget(
+            name: "FlooAuracastReceiverTests",
+            dependencies: ["FlooAuracastReceiver"],
+            path: "Tests/FlooAuracastReceiverTests"
         )
     ]
 )

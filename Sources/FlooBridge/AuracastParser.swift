@@ -82,7 +82,7 @@ final class AuracastParser {
             return
         }
 
-        if status.encryptionState == 1 && status.bisSync == 0 {
+        if (status.encryptionState == 1 || status.encryptionState == 3) && status.bisSync == 0 {
             markSyncing(status.broadcastId, encrypted: true)
             receiverState = .pinRequest
             return

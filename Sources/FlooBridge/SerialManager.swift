@@ -44,7 +44,6 @@ final class SerialManager: ObservableObject {
     private var scanRecoveryInFlight = false
     private var isTerminating = false
     private var nextPinPromptID = 1
-    private var lastPinPromptSignature: String?
     private var lastAutoSubmittedPinSignature: String?
 
     private lazy var worker = SerialWorker { [weak self] event in
@@ -277,6 +276,7 @@ final class SerialManager: ObservableObject {
         if let broadcastID = pinPromptContext?.broadcastId {
             savePin(trimmed, for: broadcastID)
         }
+        dismissPinPrompt()
         sendLine("BE=01,\(trimmed)")
     }
 
@@ -330,7 +330,6 @@ final class SerialManager: ObservableObject {
         lastParsedLine = parser.lastLine
         autoScanRequested = false
         dismissPinPrompt()
-        lastPinPromptSignature = nil
         lastAutoSubmittedPinSignature = nil
         stopAudioLoop()
     }
@@ -393,7 +392,7 @@ final class SerialManager: ObservableObject {
             lastParsedLine = parser.lastLine
             resolvePendingSyncIfNeeded(from: text)
             startPendingSelectionSyncIfNeeded(afterReceiving: text)
-            updatePinPromptState(from: text)
+            updatePinPromptState(from: text, status: lastBAStatus)
             updateAudioLoopState()
             updateAutoScanState()
         }
@@ -442,26 +441,37 @@ final class SerialManager: ObservableObject {
         syncAudioLoopStatus()
     }
 
-    private func updatePinPromptState(from line: String) {
+    func updatePinPromptState(from line: String, status: BAStatus?) {
         guard line.hasPrefix("BA=") else { return }
 
-        guard let status = lastBAStatus else {
+        guard let status else {
             dismissPinPrompt()
             return
         }
 
-        let needsPin = status.paSync == 2 && status.encryptionState == 1 && status.bisSync == 0
+        let pinRejected = status.encryptionState == 3
+        let needsPin = status.paSync == 2 && (status.encryptionState == 1 || pinRejected) && status.bisSync == 0
         guard needsPin else {
             if status.encryptionState == 2 || status.bisSync != 0 || status.paSync == 0 {
                 dismissPinPrompt()
-                lastPinPromptSignature = nil
                 lastAutoSubmittedPinSignature = nil
             }
             return
         }
 
-        let signature = "\(status.broadcastId)|\(status.sourceId)|\(status.encryptionState)|\(status.bisSync)|\(line)"
-        if let savedPin = savedPin(for: status.broadcastId),
+        let signature = "\(status.broadcastId)|\(status.sourceId)"
+        if pinRejected {
+            var pins = savedPins()
+            pins.removeValue(forKey: status.broadcastId)
+            UserDefaults.standard.set(pins, forKey: Self.savedPinsDefaultsKey)
+            applySavedPinsToBroadcasts()
+            lastAutoSubmittedPinSignature = signature
+        }
+
+        // Keep an open prompt stable when the receiver repeats its status.
+        guard pinPromptContext?.broadcastId != status.broadcastId else { return }
+
+        if !pinRejected, let savedPin = savedPin(for: status.broadcastId),
            lastAutoSubmittedPinSignature != signature {
             lastAutoSubmittedPinSignature = signature
             dismissPinPrompt()
@@ -470,9 +480,8 @@ final class SerialManager: ObservableObject {
             return
         }
 
-        guard lastPinPromptSignature != signature else { return }
-        lastPinPromptSignature = signature
-
+        // Once manual entry is needed, do not automatically resend its saved value.
+        lastAutoSubmittedPinSignature = signature
         let name = broadcasts.first(where: { $0.broadcastId == status.broadcastId })?.name ?? status.broadcastId
         pinPromptContext = PinPromptContext(
             id: nextPinPromptID,
